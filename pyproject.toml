@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "taxharvest-server"
+version = "0.1.0"
+description = "TaxHarvest India: stateless optimizer API (private)"
+requires-python = ">=3.12"
+license = { text = "Proprietary" }
+# Runtime deps are pinned with hashes in requirements.txt.
+dependencies = ["fastapi", "pydantic", "uvicorn"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 120

@@ -1,0 +1,33 @@
+{
+  "rules_version": "fy2026-27.r1",
+  "fy_label": "FY 2026-27",
+  "fy_start": "2026-04-01",
+  "fy_end": "2027-03-31",
+  "stcg_rate": "0.20",
+  "ltcg_rate": "0.125",
+  "cess": "0.04",
+  "surcharge_options": ["0", "0.10", "0.15"],
+  "ltcg_exemption_paise": 12500000,
+  "long_term_months": 12,
+  "elss_lock_months": 36,
+  "grandfather_cutoff": "2018-01-31",
+  "recommended_sell_by": "2027-03-26",
+  "hard_stop": { "STOCK": "2027-03-30", "MF": "2027-03-31" },
+  "min_action_benefit_paise": 25000,
+  "max_friction_share": "0.30",
+  "gain_headroom_min_paise": 500000,
+  "paywall_min_benefit_paise": 200000,
+  "teaser_round_paise": 10000,
+  "friction_defaults": {
+    "equity_round_trip": "0.0022",
+    "dp_charge_paise": 1593,
+    "brokerage_per_order_paise": 0,
+    "mf_redeem": "0.00001",
+    "mf_rebuy_stamp": "0.00005"
+  },
+  "mf_payout_trading_days": 2,
+  "market_holidays": {
+    "_note": "NSE equity holidays. Fill the full 2027 list from the NSE circular (usually published in December).",
+    "dates": ["2027-01-26"]
+  }
+}
