@@ -45,6 +45,8 @@ login (email OTP) and Razorpay land in phase 3.
 | `TH_MAX_BODY_BYTES` | 1000000 | |
 | `TH_ENGINE_TIMEOUT_S` | 2.0 | |
 | `TH_TEASER_PER_HOUR` | 20 | Per instance, per IP |
+| `TH_DEV_ENTITLEMENT_TOKEN` | – | Dev only: unlock code for `/v1/plans/full` |
+| `TH_STATIC_DIR` | – | Dev only: serve the built web app (`tax_harvester/_site`) at `/` |
 
 ## Notes
 

@@ -83,6 +83,9 @@ class Rules:
             d -= timedelta(days=1)
         return d
 
+    def on_or_after_trading_day(self, d: date) -> date:
+        return d if self.is_trading_day(d) else self.next_trading_day(d)
+
     def add_trading_days(self, d: date, n: int) -> date:
         for _ in range(n):
             d = self.next_trading_day(d)

@@ -71,6 +71,7 @@ def classify(
                 when = rules.on_or_before_trading_day(lt_on - timedelta(days=1))
         elif gain > 0 and not seg.long_term:
             ready = max(lt_on, load_free_on or lt_on)
+            ready = rules.on_or_after_trading_day(ready)  # first day you can actually sell
             if ready <= cutoff and headroom_after > rules.gain_headroom_min:
                 state, when = WAIT_TILL, ready
                 benefit = min(gain, headroom_after) * eff_lt
@@ -78,7 +79,7 @@ def classify(
             tax_value = -gain * (eff_lt if seg.long_term else eff_st)
             if load >= tax_value:
                 if load_free_on is not None and load_free_on <= cutoff:
-                    state, when, benefit = WAIT_TILL, load_free_on, load
+                    state, when, benefit = WAIT_TILL, rules.on_or_after_trading_day(load_free_on), load
                 else:
                     state, benefit = TRAP, load
         out.append(LotState(pos.id, seg.index, state, when, gain, load, benefit))

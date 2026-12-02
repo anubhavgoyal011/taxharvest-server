@@ -24,6 +24,8 @@ class Settings:
     teaser_per_hour_per_ip: int = field(default_factory=lambda: int(os.environ.get("TH_TEASER_PER_HOUR", 20)))
     # Dev-only stand-in for real entitlements (login + payment arrive in phase 3).
     dev_entitlement_token: str | None = field(default_factory=lambda: os.environ.get("TH_DEV_ENTITLEMENT_TOKEN"))
+    # Dev only: directory of the built web app to serve at "/" (same origin as the API).
+    static_dir: str | None = field(default_factory=lambda: os.environ.get("TH_STATIC_DIR"))
 
     @property
     def is_dev(self) -> bool:

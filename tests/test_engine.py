@@ -91,6 +91,11 @@ class GainResetTest(unittest.TestCase):
         s = states(plan)[0]
         self.assertEqual((s["state"], s["date"]), ("WAIT_TILL", "2027-03-11"))
 
+    def test_wait_date_moves_off_weekends(self):
+        p = mf("p1", 150, lot("2026-03-05", 100, 100))  # LT from Sat 6-Mar-2027
+        plan = run(payload(pan(positions=[p])))
+        self.assertEqual(states(plan)[0]["date"], "2027-03-08")  # Monday
+
     def test_pre_2018_lots_excluded_from_reset(self):
         plan = run(payload(pan(positions=[stock("p1", 500, lot("2017-05-01", 1000, 100))])))
         self.assertEqual(actions(plan), [])

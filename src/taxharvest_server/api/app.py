@@ -160,6 +160,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return problem(503, "ENGINE_TIMEOUT", "Portfolio too large to plan right now")
         return plan
 
+    if settings.is_dev and settings.static_dir:
+        # Dev only: serve the built web app (tax_harvester/_site) on the same origin,
+        # so the browser needs no CORS and the preview works through one port.
+        from starlette.staticfiles import StaticFiles
+
+        app.mount("/", StaticFiles(directory=settings.static_dir, html=True), name="site")
+
     return app
 
 
