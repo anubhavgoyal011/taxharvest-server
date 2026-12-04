@@ -22,7 +22,8 @@ class Settings:
     max_body_bytes: int = field(default_factory=lambda: int(os.environ.get("TH_MAX_BODY_BYTES", 1_000_000)))
     engine_timeout_s: float = field(default_factory=lambda: float(os.environ.get("TH_ENGINE_TIMEOUT_S", 2.0)))
     teaser_per_hour_per_ip: int = field(default_factory=lambda: int(os.environ.get("TH_TEASER_PER_HOUR", 20)))
-    # Dev-only stand-in for real entitlements (login + payment arrive in phase 3).
+    # Shared unlock code standing in for real entitlements until login + payments land
+    # (phase 3). Works in any environment when set; leave unset to require payment.
     dev_entitlement_token: str | None = field(default_factory=lambda: os.environ.get("TH_DEV_ENTITLEMENT_TOKEN"))
     # Dev only: directory of the built web app to serve at "/" (same origin as the API).
     static_dir: str | None = field(default_factory=lambda: os.environ.get("TH_STATIC_DIR"))

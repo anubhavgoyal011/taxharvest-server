@@ -1,0 +1,21 @@
+# Render Blueprint: New → Blueprint → pick this repo. Free plan sleeps after
+# ~15 min idle; the first request then takes up to about a minute.
+services:
+  - type: web
+    name: taxharvest-api
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /v1/healthz
+    autoDeploy: true
+    envVars:
+      - key: TH_ENV
+        value: prod
+      - key: TH_ALLOWED_ORIGINS
+        value: https://anubhavgoyal011.github.io
+      - key: TH_TEASER_PER_HOUR
+        value: "60"
+      # Shared unlock code until payments exist. Render generates a random value;
+      # read it in the dashboard (Environment tab).
+      - key: TH_DEV_ENTITLEMENT_TOKEN
+        generateValue: true

@@ -5,7 +5,7 @@ import unittest
 from tests.helpers import PAN_HASH, lot, pan, payload, stock
 
 os.environ["TH_ENV"] = "dev"
-os.environ["TH_DEV_ENTITLEMENT_TOKEN"] = "dev-secret"
+os.environ["TH_DEV_ENTITLEMENT_TOKEN"] = "dev-secret-123"
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -67,12 +67,21 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(r.json()["code"], "ENTITLEMENT_REQUIRED")
 
     def test_full_with_dev_entitlement(self):
-        r = self.post("/v1/plans/full", sample(PAN_HASH), **{"X-Dev-Entitlement": "dev-secret"})
+        r = self.post("/v1/plans/full", sample(PAN_HASH), **{"X-Dev-Entitlement": "dev-secret-123"})
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(len(r.json()["pans"][0]["actions"]), 1)
 
+    def test_unlock_code_works_in_prod_but_short_codes_never_do(self):
+        prod = TestClient(create_app(Settings(env="prod", dev_entitlement_token="dev-secret-123")))
+        hdr = {"Content-Type": "application/json", "X-Dev-Entitlement": "dev-secret-123"}
+        self.assertEqual(prod.post("/v1/plans/full", content=json.dumps(sample(PAN_HASH)), headers=hdr).status_code, 200)
+        weak = TestClient(create_app(Settings(env="prod", dev_entitlement_token="short")))
+        hdr["X-Dev-Entitlement"] = "short"
+        self.assertEqual(weak.post("/v1/plans/full", content=json.dumps(sample(PAN_HASH)), headers=hdr).status_code, 402)
+        self.assertEqual(prod.get("/docs").status_code, 404)
+
     def test_full_requires_pan_hash(self):
-        r = self.post("/v1/plans/full", sample(), **{"X-Dev-Entitlement": "dev-secret"})
+        r = self.post("/v1/plans/full", sample(), **{"X-Dev-Entitlement": "dev-secret-123"})
         self.assertEqual(r.json()["code"], "PAN_HASH_REQUIRED")
 
     def test_body_limit(self):

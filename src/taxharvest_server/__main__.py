@@ -13,4 +13,8 @@ if __name__ == "__main__":
         port=int(os.environ.get("PORT", "8080")),
         access_log=True,  # path + status only; bodies are never logged
         server_header=False,
+        # Behind a hosting proxy (Render, Cloud Run): trust X-Forwarded-For so the
+        # per-IP rate limit sees the real client.
+        proxy_headers=True,
+        forwarded_allow_ips=os.environ.get("TH_FORWARDED_ALLOW_IPS", "*"),
     )
