@@ -36,12 +36,35 @@ TH_DEV_ENTITLEMENT_TOKEN=dev-secret PYTHONPATH=src python -m taxharvest_server  
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| GET | `/v1/healthz` | – | rules + engine version |
+| GET | `/v1/healthz` | – | rules + engine version, whether Google sign-in is configured |
 | POST | `/v1/plans/teaser` | – (rate-limited) | Rounded totals, one sample action, counts only |
-| POST | `/v1/plans/full` | entitlement | Full plan. `pan_hash` required per PAN |
+| GET | `/v1/auth/google/start?origin=&handoff=` | – | Opens in a popup; redirects to Google (PKCE, state, nonce) |
+| GET | `/v1/auth/google/callback` | state cookie | Verifies Google's answer, records handoff → user for 5 min |
+| POST | `/v1/auth/claim` | handoff id | One-time: creates the session, returns a bearer token |
+| GET | `/v1/me` | bearer | Email + this season's subscription |
+| POST | `/v1/auth/logout` | bearer | Revokes the session |
+| POST | `/v1/subscriptions/redeem` | bearer | Access code → active season subscription (until payments) |
+| POST | `/v1/plans/full` | bearer + active subscription | Full plan. `pan_hash` required per PAN |
 
-Entitlements are a dev stand-in (`X-Dev-Entitlement` header, dev env only) until
-login (email OTP) and Razorpay land in phase 3.
+## Accounts and data stored
+
+Postgres in production (SQLite locally). Tables: `users` (Google account id, email),
+`sessions` (SHA-256 of the token only), `auth_handoffs` (5-minute sign-in handoffs, user id
+only), `subscriptions` (season, status, source, expiry). No portfolio data. Auth is a bearer
+token because the app (github.io) and API (onrender.com) are different sites, where
+third-party cookies are unreliable; with a shared custom domain, switch to an HttpOnly cookie.
+
+### Setup: Google sign-in
+1. Google Cloud Console (personal account) → new project → **APIs & Services → OAuth consent
+   screen**: External, app name, your email; scopes `openid`, `email`; add yourself as a test user.
+2. **Credentials → Create credentials → OAuth client ID → Web application**. Authorized
+   redirect URI: `https://taxharvest-api.onrender.com/v1/auth/google/callback`
+   (and `http://localhost:8765/v1/auth/google/callback` for local dev).
+3. Put the client ID and secret in Render as `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`.
+
+### Setup: database
+Create a free Postgres (e.g. Neon) and set its connection string as `DATABASE_URL` in Render.
+Tables are created on startup.
 
 ## Environment
 
@@ -53,7 +76,12 @@ login (email OTP) and Razorpay land in phase 3.
 | `TH_MAX_BODY_BYTES` | 1000000 | |
 | `TH_ENGINE_TIMEOUT_S` | 2.0 | |
 | `TH_TEASER_PER_HOUR` | 20 | Per instance, per IP |
-| `TH_DEV_ENTITLEMENT_TOKEN` | – | Shared unlock code for `/v1/plans/full` (min 12 chars) until payments land |
+| `TH_DEV_ENTITLEMENT_TOKEN` | – | Access code redeemable for a season subscription (min 12 chars) until payments land |
+| `DATABASE_URL` | `sqlite:///./taxharvest-dev.db` | Postgres required outside dev |
+| `TH_PUBLIC_URL` | `http://localhost:8765` | Base URL of this API (OAuth redirect) |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | – | OAuth web client |
+| `TH_SESSION_SECRET` | dev value | Signs the OAuth state cookie; ≥32 chars outside dev |
+| `TH_SESSION_DAYS` | 7 | Session lifetime |
 | `TH_STATIC_DIR` | – | Dev only: serve the built web app (`tax_harvester/_site`) at `/` |
 
 ## Notes

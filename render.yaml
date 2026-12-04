@@ -15,7 +15,20 @@ services:
         value: https://anubhavgoyal011.github.io
       - key: TH_TEASER_PER_HOUR
         value: "60"
-      # Shared unlock code until payments exist. Render generates a random value;
-      # read it in the dashboard (Environment tab).
+      # Access code that activates a season subscription for a signed-in user until
+      # payments exist. Render generates a random value (Environment tab).
       - key: TH_DEV_ENTITLEMENT_TOKEN
         generateValue: true
+      # --- accounts ---
+      - key: TH_PUBLIC_URL
+        value: https://taxharvest-api.onrender.com
+      - key: TH_SESSION_SECRET
+        generateValue: true
+      # Postgres connection string (e.g. from Neon). Set in the dashboard.
+      - key: DATABASE_URL
+        sync: false
+      # Google OAuth client (Google Cloud Console → APIs & Services → Credentials).
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false

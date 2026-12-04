@@ -14,15 +14,21 @@ import logging
 import time
 from collections import defaultdict, deque
 
+import secrets
+from datetime import datetime, timezone, timedelta
+
 import anyio
-from fastapi import Depends, FastAPI, Header, Request
+from fastapi import Depends, FastAPI, Header, Query, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from ..engine import ENGINE_VERSION, PlanError, build_plan, default_rules, load_rules, mask_teaser
-from .schemas import PlanRequest
+from . import auth
+from .db import Repo, User, make_engine
+from .schemas import ClaimRequest, PlanRequest, RedeemRequest
 from .settings import Settings
 
 log = logging.getLogger("taxharvest")
@@ -50,6 +56,15 @@ class BodyLimitMiddleware(BaseHTTPMiddleware):
             if int(declared) > self.max_bytes:
                 return problem(413, "BODY_TOO_LARGE", "Request body too large")
         return await call_next(request)
+
+
+class AccessLogMiddleware(BaseHTTPMiddleware):
+    """Method, path (never the query string: OAuth codes live there) and status."""
+
+    async def dispatch(self, request: Request, call_next):
+        resp = await call_next(request)
+        log.info("%s %s %s", request.method, request.url.path, resp.status_code)
+        return resp
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -80,10 +95,20 @@ class RateLimiter:
         return True
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def create_app(settings: Settings | None = None, token_exchange: auth.TokenExchange | None = None) -> FastAPI:
     settings = settings or Settings()
+    settings.check()
     rules = load_rules(settings.rules_file) if settings.rules_file else default_rules()
     limiter = RateLimiter(settings.teaser_per_hour_per_ip)
+    redeem_limiter = RateLimiter(settings.redeem_per_hour_per_ip)
+    claim_limiter = RateLimiter(600)  # the app polls every ~1.5 s while the popup is open
+    repo = Repo(make_engine(settings.database_url))
+    exchange = token_exchange or auth.google_exchange
+    season = "FY" + rules.fy_start.strftime("%Y") + "-" + rules.fy_end.strftime("%y")
+    season_ends = datetime.combine(rules.fy_end, datetime.max.time(), IST).astimezone(timezone.utc)
 
     app = FastAPI(
         title="TaxHarvest API",
@@ -92,14 +117,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None,
         openapi_url="/openapi.json" if settings.is_dev else None,
     )
+    app.state.repo = repo
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_body_bytes)
+    app.add_middleware(AccessLogMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.allowed_origins),
-        allow_credentials=True,
+        allow_credentials=False,  # auth is a bearer token, not a cookie
         allow_methods=["GET", "POST"],
-        allow_headers=["Content-Type", "X-Requested-With", "X-Dev-Entitlement"],
+        allow_headers=["Content-Type", "X-Requested-With", "Authorization"],
         max_age=600,
     )
 
@@ -114,6 +141,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         status = 409 if exc.code == "RULES_VERSION_MISMATCH" else 422
         return problem(status, exc.code, "Can't build a plan", exc.detail)
 
+    @app.exception_handler(_Problem)
+    async def _problem(_: Request, exc: "_Problem"):
+        return problem(exc.status, exc.code, exc.title)
+
     @app.exception_handler(Exception)
     async def _unhandled(_: Request, exc: Exception):
         log.error("unhandled error: %s", type(exc).__name__)  # no message: it may contain input
@@ -127,19 +158,124 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except TimeoutError:
             return None
 
-    def require_entitlement(x_dev_entitlement: str | None = Header(default=None)) -> None:
-        token = settings.dev_entitlement_token
-        if token and len(token) >= 12 and x_dev_entitlement and hmac.compare_digest(token, x_dev_entitlement):
-            return
-        raise _Entitlement()
+    # ---- accounts ----------------------------------------------------------
 
-    @app.exception_handler(_Entitlement)
-    async def _no_entitlement(_: Request, __: Exception):
-        return problem(402, "ENTITLEMENT_REQUIRED", "Unlock the full plan to continue")
+    def bearer(authorization: str | None) -> str | None:
+        if authorization and authorization.lower().startswith("bearer "):
+            token = authorization[7:].strip()
+            return token or None
+        return None
+
+    def current_user(authorization: str | None = Header(default=None)) -> User:
+        token = bearer(authorization)
+        user = repo.user_for_token(token) if token else None
+        if user is None:
+            raise _Problem(401, "SIGN_IN_REQUIRED", "Sign in to continue")
+        return user
+
+    def me_view(user: User) -> dict:
+        sub = repo.subscription(user.id, season)
+        return {
+            "email": user.email,
+            "season": season,
+            "subscription": None
+            if sub is None
+            else {"status": sub.status if sub.active() else "expired", "source": sub.source, "expires_at": sub.expires_at.isoformat()},
+        }
+
+    def require_subscription(user: User = Depends(current_user)) -> User:
+        sub = repo.subscription(user.id, season)
+        if sub is None or not sub.active():
+            raise _Problem(402, "ENTITLEMENT_REQUIRED", "Unlock the full plan to continue")
+        return user
+
+    def _popup(origin: str, message: dict, text: str, status: int = 200) -> HTMLResponse:
+        nonce = secrets.token_urlsafe(16)
+        resp = HTMLResponse(auth.popup_page(origin, message, text, nonce), status_code=status)
+        resp.headers["Content-Security-Policy"] = f"default-src 'none'; script-src 'nonce-{nonce}'; base-uri 'none'; frame-ancestors 'none'"
+        resp.delete_cookie(auth.STATE_COOKIE, path="/v1/auth/google")
+        return resp
+
+    @app.get("/v1/auth/google/start")
+    async def google_start(
+        origin: str = Query(..., max_length=200),
+        handoff: str = Query(..., pattern=r"^[A-Za-z0-9_-]{43}$"),
+    ):
+        if origin not in settings.allowed_origins:
+            raise _Problem(400, "ORIGIN_NOT_ALLOWED", "Unknown app origin")
+        if not settings.google_configured:
+            raise _Problem(503, "AUTH_NOT_CONFIGURED", "Google sign-in isn't set up on this server yet")
+        st = auth.new_state(origin, handoff)
+        resp = RedirectResponse(auth.auth_url(st, settings.google_client_id, settings.oauth_redirect_uri), status_code=302)
+        resp.set_cookie(
+            auth.STATE_COOKIE,
+            auth.sign_state(st, settings.session_secret),
+            max_age=auth.STATE_TTL_S,
+            path="/v1/auth/google",
+            httponly=True,
+            secure=not settings.is_dev,
+            samesite="lax",  # sent on Google's top-level redirect back to us
+        )
+        return resp
+
+    @app.get("/v1/auth/google/callback")
+    async def google_callback(request: Request, code: str | None = None, state: str | None = None, error: str | None = None):
+        try:
+            st = auth.read_state(request.cookies.get(auth.STATE_COOKIE), settings.session_secret)
+        except auth.AuthError as e:
+            # No trusted origin to post to: show a plain message.
+            return HTMLResponse(f"<!doctype html><p>{e.message}</p>", status_code=400)
+        try:
+            if error or not code:
+                raise auth.AuthError("CANCELLED", "Sign-in was cancelled.")
+            if not state or not secrets.compare_digest(state, st.state):
+                raise auth.AuthError("STATE_MISMATCH", "Sign-in couldn't be verified. Please try again.")
+            tokens = await exchange(code, st.verifier, settings.google_client_id, settings.google_client_secret, settings.oauth_redirect_uri)
+            ident = auth.identity_from_tokens(tokens, settings.google_client_id, st.nonce)
+        except auth.AuthError as e:
+            return _popup(st.origin, {"type": "th-auth-error", "code": e.code, "message": e.message}, e.message, status=400)
+        user = await anyio.to_thread.run_sync(repo.upsert_google_user, ident.sub, ident.email)
+        await anyio.to_thread.run_sync(repo.put_handoff, st.handoff, user.id)
+        return _popup(st.origin, {"type": "th-auth-ready"}, "Signed in. You can close this window.")
+
+    @app.post("/v1/auth/claim")
+    def claim(req: ClaimRequest, request: Request):
+        ip = request.client.host if request.client else "unknown"
+        if not claim_limiter.allow(ip):
+            raise _Problem(429, "RATE_LIMITED", "Too many tries. Try again later.")
+        user = repo.claim_handoff(req.handoff)
+        if user is None:
+            return JSONResponse({"status": "pending"}, status_code=202)
+        token, expires = repo.create_session(user.id, settings.session_days)
+        return {"status": "ok", "token": token, "expires_at": expires.isoformat(), **me_view(user)}
+
+    @app.get("/v1/me")
+    def me(user: User = Depends(current_user)):
+        return me_view(user)
+
+    @app.post("/v1/auth/logout")
+    def logout(authorization: str | None = Header(default=None)):
+        token = bearer(authorization)
+        if token:
+            repo.revoke_session(token)
+        return {"ok": True}
+
+    @app.post("/v1/subscriptions/redeem")
+    def redeem(req: RedeemRequest, request: Request, user: User = Depends(current_user)):
+        ip = request.client.host if request.client else "unknown"
+        if not redeem_limiter.allow(ip):
+            raise _Problem(429, "RATE_LIMITED", "Too many tries. Try again later.")
+        code = settings.dev_entitlement_token
+        if not code or len(code) < 12 or not hmac.compare_digest(code, req.code):
+            raise _Problem(403, "BAD_CODE", "That access code isn't valid")
+        repo.grant_subscription(user.id, season, "code", season_ends)
+        return me_view(user)
+
+    # ---- planning ----------------------------------------------------------
 
     @app.get("/v1/healthz")
     async def healthz():
-        return {"ok": True, "rules_version": rules.rules_version, "engine_version": ENGINE_VERSION}
+        return {"ok": True, "rules_version": rules.rules_version, "engine_version": ENGINE_VERSION, "auth": settings.google_configured}
 
     @app.post("/v1/plans/teaser")
     async def teaser(req: PlanRequest, request: Request):
@@ -151,8 +287,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return problem(503, "ENGINE_TIMEOUT", "Portfolio too large to plan right now")
         return mask_teaser(plan, rules)
 
-    @app.post("/v1/plans/full", dependencies=[Depends(require_entitlement)])
-    async def full(req: PlanRequest):
+    @app.post("/v1/plans/full")
+    async def full(req: PlanRequest, _: User = Depends(require_subscription)):
         if any(p.pan_hash is None for p in req.pans):
             return problem(422, "PAN_HASH_REQUIRED", "pan_hash is required for every PAN")
         plan = await _run(req)
@@ -170,5 +306,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-class _Entitlement(Exception):
-    pass
+class _Problem(Exception):
+    def __init__(self, status: int, code: str, title: str):
+        super().__init__(title)
+        self.status, self.code, self.title = status, code, title

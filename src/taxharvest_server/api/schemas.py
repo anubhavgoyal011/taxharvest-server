@@ -148,3 +148,11 @@ class PlanRequest(_Strict):
                 for p in self.pans
             ),
         )
+
+
+class RedeemRequest(_Strict):
+    code: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{12,64}$")]
+
+
+class ClaimRequest(_Strict):
+    handoff: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")]

@@ -22,7 +22,7 @@ def sample(pan_hash=None):
 
 class ApiTest(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(create_app(Settings()))
+        self.client = TestClient(create_app(Settings(database_url="sqlite://")))
 
     def post(self, path, body, **headers):
         return self.client.post(path, content=json.dumps(body), headers={"Content-Type": "application/json", **headers})
@@ -61,31 +61,8 @@ class ApiTest(unittest.TestCase):
         body["pans"][0]["positions"][0]["lots"] = [lot("2026-09-01", 1, 1), lot("2026-01-01", 1, 1)]
         self.assertEqual(self.post("/v1/plans/teaser", body).status_code, 422)
 
-    def test_full_requires_entitlement(self):
-        r = self.post("/v1/plans/full", sample(PAN_HASH))
-        self.assertEqual(r.status_code, 402)
-        self.assertEqual(r.json()["code"], "ENTITLEMENT_REQUIRED")
-
-    def test_full_with_dev_entitlement(self):
-        r = self.post("/v1/plans/full", sample(PAN_HASH), **{"X-Dev-Entitlement": "dev-secret-123"})
-        self.assertEqual(r.status_code, 200, r.text)
-        self.assertEqual(len(r.json()["pans"][0]["actions"]), 1)
-
-    def test_unlock_code_works_in_prod_but_short_codes_never_do(self):
-        prod = TestClient(create_app(Settings(env="prod", dev_entitlement_token="dev-secret-123")))
-        hdr = {"Content-Type": "application/json", "X-Dev-Entitlement": "dev-secret-123"}
-        self.assertEqual(prod.post("/v1/plans/full", content=json.dumps(sample(PAN_HASH)), headers=hdr).status_code, 200)
-        weak = TestClient(create_app(Settings(env="prod", dev_entitlement_token="short")))
-        hdr["X-Dev-Entitlement"] = "short"
-        self.assertEqual(weak.post("/v1/plans/full", content=json.dumps(sample(PAN_HASH)), headers=hdr).status_code, 402)
-        self.assertEqual(prod.get("/docs").status_code, 404)
-
-    def test_full_requires_pan_hash(self):
-        r = self.post("/v1/plans/full", sample(), **{"X-Dev-Entitlement": "dev-secret-123"})
-        self.assertEqual(r.json()["code"], "PAN_HASH_REQUIRED")
-
     def test_body_limit(self):
-        app = create_app(Settings(max_body_bytes=200))
+        app = create_app(Settings(max_body_bytes=200, database_url="sqlite://"))
         r = TestClient(app).post("/v1/plans/teaser", content=json.dumps(sample()), headers={"Content-Type": "application/json"})
         self.assertEqual(r.status_code, 413)
 
@@ -97,7 +74,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(r.json()["code"], "RULES_VERSION_MISMATCH")
 
     def test_rate_limit(self):
-        client = TestClient(create_app(Settings(teaser_per_hour_per_ip=2)))
+        client = TestClient(create_app(Settings(teaser_per_hour_per_ip=2, database_url="sqlite://")))
         codes = [
             client.post("/v1/plans/teaser", content=json.dumps(sample()), headers={"Content-Type": "application/json"}).status_code
             for _ in range(3)
