@@ -32,7 +32,11 @@ class Settings:
     static_dir: str | None = field(default_factory=lambda: _env("TH_STATIC_DIR"))
 
     # --- accounts -----------------------------------------------------------
-    database_url: str = field(default_factory=lambda: _env("DATABASE_URL", "sqlite:///./taxharvest-dev.db"))
+    # Unset outside dev = accounts are off (sign-in and full plans answer 503) while the
+    # free teaser keeps working.
+    database_url: str | None = field(
+        default_factory=lambda: _env("DATABASE_URL", "sqlite:///./taxharvest-dev.db" if _env("TH_ENV", "dev") == "dev" else None)
+    )
     # Public base URL of this API (for the OAuth redirect), e.g. https://taxharvest-api.onrender.com
     public_url: str = field(default_factory=lambda: _env("TH_PUBLIC_URL", "http://localhost:8765"))
     google_client_id: str | None = field(default_factory=lambda: _env("GOOGLE_CLIENT_ID"))
@@ -56,7 +60,7 @@ class Settings:
 
     def check(self) -> None:
         """Fail fast on unsafe production config."""
-        if not self.is_dev:
+        if not self.is_dev and self.database_url:
             if len(self.session_secret) < 32 or self.session_secret.startswith("dev-only"):
                 raise RuntimeError("TH_SESSION_SECRET must be set to a long random value outside dev")
             if self.database_url.startswith("sqlite"):

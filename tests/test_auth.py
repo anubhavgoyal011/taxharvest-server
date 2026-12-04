@@ -186,6 +186,13 @@ class SubscriptionTest(unittest.TestCase):
 
 
 class ProdConfigTest(unittest.TestCase):
+    def test_prod_without_database_keeps_teaser_but_turns_accounts_off(self):
+        c = TestClient(create_app(Settings(env="prod", database_url=None)))
+        self.assertFalse(c.get("/v1/healthz").json()["auth"])
+        self.assertEqual(c.get("/v1/me", headers={"Authorization": "Bearer x"}).json()["code"], "ACCOUNTS_NOT_CONFIGURED")
+        body = payload(pan(st=200_000, positions=[stock("p1", 800, lot("2026-09-01", 100, 1000))]))
+        self.assertEqual(c.post("/v1/plans/teaser", json=body).status_code, 200)
+
     def test_prod_refuses_weak_config(self):
         with self.assertRaises(RuntimeError):
             create_app(Settings(env="prod", database_url="sqlite://"))

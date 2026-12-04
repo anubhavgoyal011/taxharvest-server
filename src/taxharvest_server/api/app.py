@@ -105,7 +105,9 @@ def create_app(settings: Settings | None = None, token_exchange: auth.TokenExcha
     limiter = RateLimiter(settings.teaser_per_hour_per_ip)
     redeem_limiter = RateLimiter(settings.redeem_per_hour_per_ip)
     claim_limiter = RateLimiter(600)  # the app polls every ~1.5 s while the popup is open
-    repo = Repo(make_engine(settings.database_url))
+    repo = Repo(make_engine(settings.database_url)) if settings.database_url else None
+    if repo is None:
+        log.warning("DATABASE_URL not set: accounts are off (sign-in and full plans return 503)")
     exchange = token_exchange or auth.google_exchange
     season = "FY" + rules.fy_start.strftime("%Y") + "-" + rules.fy_end.strftime("%y")
     season_ends = datetime.combine(rules.fy_end, datetime.max.time(), IST).astimezone(timezone.utc)
@@ -166,7 +168,13 @@ def create_app(settings: Settings | None = None, token_exchange: auth.TokenExcha
             return token or None
         return None
 
+    def need_repo() -> Repo:
+        if repo is None:
+            raise _Problem(503, "ACCOUNTS_NOT_CONFIGURED", "Accounts aren't set up on this server yet")
+        return repo
+
     def current_user(authorization: str | None = Header(default=None)) -> User:
+        need_repo()
         token = bearer(authorization)
         user = repo.user_for_token(token) if token else None
         if user is None:
@@ -205,6 +213,7 @@ def create_app(settings: Settings | None = None, token_exchange: auth.TokenExcha
             raise _Problem(400, "ORIGIN_NOT_ALLOWED", "Unknown app origin")
         if not settings.google_configured:
             raise _Problem(503, "AUTH_NOT_CONFIGURED", "Google sign-in isn't set up on this server yet")
+        need_repo()
         st = auth.new_state(origin, handoff)
         resp = RedirectResponse(auth.auth_url(st, settings.google_client_id, settings.oauth_redirect_uri), status_code=302)
         resp.set_cookie(
@@ -243,7 +252,7 @@ def create_app(settings: Settings | None = None, token_exchange: auth.TokenExcha
         ip = request.client.host if request.client else "unknown"
         if not claim_limiter.allow(ip):
             raise _Problem(429, "RATE_LIMITED", "Too many tries. Try again later.")
-        user = repo.claim_handoff(req.handoff)
+        user = need_repo().claim_handoff(req.handoff)
         if user is None:
             return JSONResponse({"status": "pending"}, status_code=202)
         token, expires = repo.create_session(user.id, settings.session_days)
@@ -256,7 +265,7 @@ def create_app(settings: Settings | None = None, token_exchange: auth.TokenExcha
     @app.post("/v1/auth/logout")
     def logout(authorization: str | None = Header(default=None)):
         token = bearer(authorization)
-        if token:
+        if token and repo is not None:
             repo.revoke_session(token)
         return {"ok": True}
 
@@ -275,7 +284,12 @@ def create_app(settings: Settings | None = None, token_exchange: auth.TokenExcha
 
     @app.get("/v1/healthz")
     async def healthz():
-        return {"ok": True, "rules_version": rules.rules_version, "engine_version": ENGINE_VERSION, "auth": settings.google_configured}
+        return {
+            "ok": True,
+            "rules_version": rules.rules_version,
+            "engine_version": ENGINE_VERSION,
+            "auth": settings.google_configured and repo is not None,
+        }
 
     @app.post("/v1/plans/teaser")
     async def teaser(req: PlanRequest, request: Request):
