@@ -32,3 +32,11 @@ services:
         sync: false
       - key: GOOGLE_CLIENT_SECRET
         sync: false
+      # --- payments (Razorpay; start with test-mode keys rzp_test_...) ---
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      # Secret you type when adding the webhook in Razorpay (Settings → Webhooks).
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false

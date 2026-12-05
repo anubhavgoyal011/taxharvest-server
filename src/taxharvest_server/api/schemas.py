@@ -156,3 +156,9 @@ class RedeemRequest(_Strict):
 
 class ClaimRequest(_Strict):
     handoff: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")]
+
+
+class VerifyPaymentRequest(_Strict):
+    razorpay_order_id: Annotated[str, StringConstraints(pattern=r"^order_[A-Za-z0-9]{6,40}$")]
+    razorpay_payment_id: Annotated[str, StringConstraints(pattern=r"^pay_[A-Za-z0-9]{6,40}$")]
+    razorpay_signature: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]

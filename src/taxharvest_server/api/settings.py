@@ -46,6 +46,17 @@ class Settings:
     session_days: int = field(default_factory=lambda: int(_env("TH_SESSION_DAYS", "7")))
     redeem_per_hour_per_ip: int = field(default_factory=lambda: int(_env("TH_REDEEM_PER_HOUR", "10")))
 
+    # --- payments (Razorpay) ------------------------------------------------
+    razorpay_key_id: str | None = field(default_factory=lambda: _env("RAZORPAY_KEY_ID"))
+    razorpay_key_secret: str | None = field(default_factory=lambda: _env("RAZORPAY_KEY_SECRET"))
+    razorpay_webhook_secret: str | None = field(default_factory=lambda: _env("RAZORPAY_WEBHOOK_SECRET"))
+    price_paise: int = field(default_factory=lambda: int(_env("TH_PRICE_PAISE", "99900")))
+    gst_bps: int = field(default_factory=lambda: int(_env("TH_GST_BPS", "1800")))
+
+    @property
+    def payments_configured(self) -> bool:
+        return bool(self.razorpay_key_id and self.razorpay_key_secret)
+
     @property
     def is_dev(self) -> bool:
         return self.env == "dev"

@@ -10,11 +10,13 @@ Security posture
 from __future__ import annotations
 
 import hmac
+import json
 import logging
 import time
 from collections import defaultdict, deque
 
 import secrets
+import uuid
 from datetime import datetime, timezone, timedelta
 
 import anyio
@@ -26,9 +28,9 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from ..engine import ENGINE_VERSION, PlanError, build_plan, default_rules, load_rules, mask_teaser
-from . import auth
+from . import auth, payments
 from .db import Repo, User, make_engine
-from .schemas import ClaimRequest, PlanRequest, RedeemRequest
+from .schemas import ClaimRequest, PlanRequest, RedeemRequest, VerifyPaymentRequest
 from .settings import Settings
 
 log = logging.getLogger("taxharvest")
@@ -98,7 +100,11 @@ class RateLimiter:
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
-def create_app(settings: Settings | None = None, token_exchange: auth.TokenExchange | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    token_exchange: auth.TokenExchange | None = None,
+    create_order: payments.CreateOrder | None = None,
+) -> FastAPI:
     settings = settings or Settings()
     settings.check()
     rules = load_rules(settings.rules_file) if settings.rules_file else default_rules()
@@ -109,6 +115,10 @@ def create_app(settings: Settings | None = None, token_exchange: auth.TokenExcha
     if repo is None:
         log.warning("DATABASE_URL not set: accounts are off (sign-in and full plans return 503)")
     exchange = token_exchange or auth.google_exchange
+    rzp_create = create_order or (
+        payments.make_create_order(settings.razorpay_key_id, settings.razorpay_key_secret) if settings.payments_configured else None
+    )
+    base_paise, gst_paise, total_paise = payments.price(settings.price_paise, settings.gst_bps)
     season = "FY" + rules.fy_start.strftime("%Y") + "-" + rules.fy_end.strftime("%y")
     season_ends = datetime.combine(rules.fy_end, datetime.max.time(), IST).astimezone(timezone.utc)
 
@@ -186,6 +196,7 @@ def create_app(settings: Settings | None = None, token_exchange: auth.TokenExcha
         return {
             "email": user.email,
             "season": season,
+            "price": {"base_paise": base_paise, "gst_paise": gst_paise, "total_paise": total_paise, "payments": rzp_create is not None},
             "subscription": None
             if sub is None
             else {"status": sub.status if sub.active() else "expired", "source": sub.source, "expires_at": sub.expires_at.isoformat()},
@@ -280,6 +291,99 @@ def create_app(settings: Settings | None = None, token_exchange: auth.TokenExcha
         repo.grant_subscription(user.id, season, "code", season_ends)
         return me_view(user)
 
+    # ---- payments ----------------------------------------------------------
+
+    def grant_paid(rzp_order_id: str, payment_id: str) -> bool:
+        order = need_repo().mark_paid(rzp_order_id, payment_id)
+        if order is None:
+            return False
+        repo.grant_subscription(order.user_id, order.season, "razorpay", season_ends)
+        return True
+
+    @app.post("/v1/checkout/orders")
+    async def checkout_order(user: User = Depends(current_user)):
+        if rzp_create is None:
+            raise _Problem(503, "PAYMENTS_NOT_CONFIGURED", "Payments aren't set up on this server yet")
+        sub = repo.subscription(user.id, season)
+        if sub is not None and sub.active():
+            raise _Problem(409, "ALREADY_SUBSCRIBED", "Your season pass is already active")
+        order = await anyio.to_thread.run_sync(repo.open_order, user.id, season, total_paise)
+        if order is None:
+            our_id = str(uuid.uuid4())
+            try:
+                rzp = await rzp_create(total_paise, our_id, {"season": season, "order": our_id})
+            except payments.PaymentError:
+                raise _Problem(502, "PAYMENT_PROVIDER_ERROR", "Couldn't start the payment. Please try again.") from None
+            order = await anyio.to_thread.run_sync(repo.add_order, our_id, user.id, season, rzp["id"], base_paise, gst_paise, total_paise)
+        return {
+            "order_id": order.id,
+            "checkout_url": f"{settings.public_url.rstrip('/')}/v1/checkout/pay/{order.id}",
+            "amount_paise": total_paise,
+            "base_paise": base_paise,
+            "gst_paise": gst_paise,
+        }
+
+    @app.get("/v1/checkout/pay/{order_id}")
+    def checkout_pay(order_id: str, origin: str | None = Query(default=None, max_length=200)):
+        try:
+            uuid.UUID(order_id)
+        except ValueError:
+            raise _Problem(404, "ORDER_NOT_FOUND", "Unknown order") from None
+        order = need_repo().get_order(order_id)
+        if order is None or rzp_create is None:
+            raise _Problem(404, "ORDER_NOT_FOUND", "Unknown order")
+        if order.status == "paid":
+            return HTMLResponse("<!doctype html><p style='font-family:system-ui'>This order is already paid. You can close this window.</p>")
+        app_origin = origin if origin in settings.allowed_origins else settings.allowed_origins[0]
+        nonce = secrets.token_urlsafe(16)
+        page = payments.checkout_page(
+            key_id=settings.razorpay_key_id or "rzp_test_dummy",
+            rzp_order_id=order.razorpay_order_id,
+            amount_paise=order.total_paise,
+            label=f"{rules.fy_label} season pass (incl. GST)",
+            verify_url=f"{settings.public_url.rstrip('/')}/v1/checkout/verify",
+            origin=app_origin,
+            nonce=nonce,
+        )
+        resp = HTMLResponse(page)
+        resp.headers["Content-Security-Policy"] = payments.CHECKOUT_CSP.format(nonce=nonce)
+        return resp
+
+    @app.post("/v1/checkout/verify")
+    def checkout_verify(req: VerifyPaymentRequest):
+        # No bearer token here: the popup runs on the API origin. Razorpay's signature
+        # proves the payment belongs to this order, and the order belongs to a user.
+        if not settings.razorpay_key_secret or not payments.checkout_signature_ok(
+            req.razorpay_order_id, req.razorpay_payment_id, req.razorpay_signature, settings.razorpay_key_secret
+        ):
+            raise _Problem(400, "BAD_SIGNATURE", "Payment couldn't be verified")
+        if not grant_paid(req.razorpay_order_id, req.razorpay_payment_id):
+            raise _Problem(404, "ORDER_NOT_FOUND", "Unknown order")
+        return {"ok": True}
+
+    @app.post("/v1/webhooks/razorpay")
+    async def razorpay_webhook(request: Request):
+        raw = await request.body()
+        secret = settings.razorpay_webhook_secret
+        if not secret or not payments.webhook_signature_ok(raw, request.headers.get("x-razorpay-signature"), secret):
+            raise _Problem(400, "BAD_SIGNATURE", "Invalid webhook signature")
+        event_id = request.headers.get("x-razorpay-event-id", "")
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            raise _Problem(400, "BAD_JSON", "Invalid JSON") from None
+        if event_id and not await anyio.to_thread.run_sync(need_repo().first_time_event, event_id[:64]):
+            return {"ok": True, "duplicate": True}
+        if event.get("event") in ("payment.captured", "order.paid"):
+            pay = ((event.get("payload") or {}).get("payment") or {}).get("entity") or {}
+            rzp_order_id, payment_id = pay.get("order_id"), pay.get("id")
+            order = repo.order_by_razorpay_id(rzp_order_id) if rzp_order_id else None
+            if order and pay.get("amount") == order.total_paise and pay.get("currency") == "INR" and payment_id:
+                await anyio.to_thread.run_sync(grant_paid, rzp_order_id, payment_id)
+            else:
+                log.warning("webhook: unmatched order or amount")
+        return {"ok": True}
+
     # ---- planning ----------------------------------------------------------
 
     @app.get("/v1/healthz")
@@ -289,6 +393,7 @@ def create_app(settings: Settings | None = None, token_exchange: auth.TokenExcha
             "rules_version": rules.rules_version,
             "engine_version": ENGINE_VERSION,
             "auth": settings.google_configured and repo is not None,
+            "payments": rzp_create is not None and repo is not None,
         }
 
     @app.post("/v1/plans/teaser")

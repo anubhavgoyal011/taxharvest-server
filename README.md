@@ -44,13 +44,18 @@ TH_DEV_ENTITLEMENT_TOKEN=dev-secret PYTHONPATH=src python -m taxharvest_server  
 | GET | `/v1/me` | bearer | Email + this season's subscription |
 | POST | `/v1/auth/logout` | bearer | Revokes the session |
 | POST | `/v1/subscriptions/redeem` | bearer | Access code → active season subscription (until payments) |
+| POST | `/v1/checkout/orders` | bearer | Server-priced Razorpay order (₹999 + 18% GST); reuses an unpaid one for 30 min |
+| GET | `/v1/checkout/pay/{order}` | order id | Popup page that runs Razorpay Checkout (only place Razorpay JS runs) |
+| POST | `/v1/checkout/verify` | Razorpay signature | HMAC(order\|payment, key secret) → order paid → season subscription |
+| POST | `/v1/webhooks/razorpay` | webhook signature | `payment.captured` / `order.paid`, deduped by event id, amount checked |
 | POST | `/v1/plans/full` | bearer + active subscription | Full plan. `pan_hash` required per PAN |
 
 ## Accounts and data stored
 
 Postgres in production (SQLite locally). Tables: `users` (Google account id, email),
 `sessions` (SHA-256 of the token only), `auth_handoffs` (5-minute sign-in handoffs, user id
-only), `subscriptions` (season, status, source, expiry). No portfolio data. Auth is a bearer
+only), `subscriptions` (season, status, source, expiry), `orders` (Razorpay order/payment ids,
+amounts, status), `webhook_events` (event ids). No portfolio data, no card details. Auth is a bearer
 token because the app (github.io) and API (onrender.com) are different sites, where
 third-party cookies are unreliable; with a shared custom domain, switch to an HttpOnly cookie.
 
@@ -61,6 +66,16 @@ third-party cookies are unreliable; with a shared custom domain, switch to an Ht
    redirect URI: `https://taxharvest-api.onrender.com/v1/auth/google/callback`
    (and `http://localhost:8765/v1/auth/google/callback` for local dev).
 3. Put the client ID and secret in Render as `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`.
+
+### Setup: payments (Razorpay test mode)
+1. Sign up at razorpay.com; stay in **Test Mode** (no KYC needed).
+2. **Account & Settings → API Keys → Generate test key**: set `RAZORPAY_KEY_ID` (rzp_test_…)
+   and `RAZORPAY_KEY_SECRET` in Render.
+3. **Settings → Webhooks → Add**: URL `https://taxharvest-api.onrender.com/v1/webhooks/razorpay`,
+   events `payment.captured` and `order.paid`, a secret of your choice → set it as
+   `RAZORPAY_WEBHOOK_SECRET`.
+4. Pay with Razorpay's test card/UPI (e.g. `success@razorpay`). Not done yet: GST invoices,
+   refunds, live mode.
 
 ### Setup: database
 Create a free Postgres (e.g. Neon) and set its connection string as `DATABASE_URL` in Render.
@@ -82,6 +97,9 @@ Tables are created on startup.
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | – | OAuth web client |
 | `TH_SESSION_SECRET` | dev value | Signs the OAuth state cookie; ≥32 chars outside dev |
 | `TH_SESSION_DAYS` | 7 | Session lifetime |
+| `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` | – | API keys (test: `rzp_test_…`) |
+| `RAZORPAY_WEBHOOK_SECRET` | – | Verifies webhook signatures |
+| `TH_PRICE_PAISE` / `TH_GST_BPS` | 99900 / 1800 | ₹999 + 18% GST = ₹1,178.82 |
 | `TH_STATIC_DIR` | – | Dev only: serve the built web app (`tax_harvester/_site`) at `/` |
 
 ## Notes

@@ -18,6 +18,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    Integer,
     LargeBinary,
     MetaData,
     String,
@@ -79,6 +80,31 @@ subscriptions = Table(
 )
 
 
+orders = Table(
+    "orders",
+    metadata,
+    Column("id", String(36), primary_key=True),  # our id; also the Razorpay receipt
+    Column("user_id", String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("season", String(16), nullable=False),
+    Column("razorpay_order_id", String(64), nullable=False, unique=True),
+    Column("razorpay_payment_id", String(64), unique=True),
+    Column("base_paise", Integer, nullable=False),
+    Column("gst_paise", Integer, nullable=False),
+    Column("total_paise", Integer, nullable=False),
+    Column("status", String(16), nullable=False),  # created | paid
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("paid_at", DateTime(timezone=True)),
+)
+
+# Razorpay retries webhooks; remember event ids so each is applied once.
+webhook_events = Table(
+    "webhook_events",
+    metadata,
+    Column("event_id", String(64), primary_key=True),
+    Column("received_at", DateTime(timezone=True), nullable=False),
+)
+
+
 def now() -> datetime:
     return datetime.now(UTC)
 
@@ -113,6 +139,21 @@ def make_engine(url: str) -> Engine:
 class User:
     id: str
     email: str
+
+
+@dataclass(frozen=True)
+class Order:
+    id: str
+    user_id: str
+    season: str
+    razorpay_order_id: str
+    total_paise: int
+    status: str
+    created_at: datetime
+
+
+def _order(row) -> Order:
+    return Order(row.id, row.user_id, row.season, row.razorpay_order_id, row.total_paise, row.status, _aware(row.created_at))
 
 
 @dataclass(frozen=True)
@@ -208,3 +249,56 @@ class Repo:
                     )
                 )
         return Subscription(season, "active", source, expires_at)
+
+    # ---- orders ------------------------------------------------------------
+
+    def open_order(self, user_id: str, season: str, total_paise: int, max_age_s: int = 1800) -> Order | None:
+        """An unpaid order for the same price made recently (reuse instead of creating another)."""
+        with self.engine.connect() as c:
+            row = c.execute(
+                select(orders)
+                .where(orders.c.user_id == user_id, orders.c.season == season, orders.c.status == "created", orders.c.total_paise == total_paise)
+                .order_by(orders.c.created_at.desc())
+            ).first()
+        if row and (now() - _aware(row.created_at)).total_seconds() < max_age_s:
+            return _order(row)
+        return None
+
+    def add_order(self, order_id: str, user_id: str, season: str, rzp_order_id: str, base: int, gst: int, total: int) -> Order:
+        t = now()
+        with self.engine.begin() as c:
+            c.execute(
+                insert(orders).values(
+                    id=order_id, user_id=user_id, season=season, razorpay_order_id=rzp_order_id,
+                    base_paise=base, gst_paise=gst, total_paise=total, status="created", created_at=t,
+                )
+            )
+        return Order(order_id, user_id, season, rzp_order_id, total, "created", t)
+
+    def get_order(self, order_id: str) -> Order | None:
+        with self.engine.connect() as c:
+            row = c.execute(select(orders).where(orders.c.id == order_id)).first()
+        return _order(row) if row else None
+
+    def order_by_razorpay_id(self, rzp_order_id: str) -> Order | None:
+        with self.engine.connect() as c:
+            row = c.execute(select(orders).where(orders.c.razorpay_order_id == rzp_order_id)).first()
+        return _order(row) if row else None
+
+    def mark_paid(self, rzp_order_id: str, payment_id: str) -> Order | None:
+        """Idempotent: marks the order paid once and returns it (None if unknown)."""
+        with self.engine.begin() as c:
+            row = c.execute(select(orders).where(orders.c.razorpay_order_id == rzp_order_id)).first()
+            if not row:
+                return None
+            if row.status != "paid":
+                c.execute(update(orders).where(orders.c.id == row.id).values(status="paid", razorpay_payment_id=payment_id, paid_at=now()))
+        o = _order(row)
+        return Order(o.id, o.user_id, o.season, o.razorpay_order_id, o.total_paise, "paid", o.created_at)
+
+    def first_time_event(self, event_id: str) -> bool:
+        with self.engine.begin() as c:
+            if c.execute(select(webhook_events.c.event_id).where(webhook_events.c.event_id == event_id)).first():
+                return False
+            c.execute(insert(webhook_events).values(event_id=event_id, received_at=now()))
+        return True
